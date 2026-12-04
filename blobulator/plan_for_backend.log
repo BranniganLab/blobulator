@@ -1,0 +1,84 @@
+# Backend workflow and refactoring plan
+# Draft for discussion — 2026-11-16
+
+Scope: the Python backend in blobulator/, primarily compute_blobs.py. The website
+is a later phase. Preserve the public compute() and clean_df() behavior while
+refactoring, including the columns consumed by the CLI and website.
+
+Current workflow
+1. A caller (CLI, website, or Python code) supplies a protein sequence, cutoff,
+   minimum blob length, hydropathy scale, and optional smoothing/disorder/color
+   settings to compute().
+2. build_sequence_df() creates one row per residue, assigning position,
+   hydropathy, charge, and disorder flags from amino_acids.py and caller input.
+3. smooth_and_digitize() calculates centered rolling hydropathy and compares
+   it with the cutoff.
+4. assign_blob_types() uses run lengths to classify residues as hydrophobic
+   (h), polar (p), or short separator (s); name_blobs() names the groups.
+5. compute_blob_properties() groups residues by blob name to calculate length,
+   hydropathy, charge fractions, disorder, Das–Pappu class, Uversky score, and
+   enrichment values from packaged lookup data.
+6. assign_colors() optionally adds presentation colors for the plot tracks.
+7. compute() adds parameter columns and returns the full DataFrame. clean_df()
+   selects and renames columns for the downloadable CSV. The CLI writes CSV;
+   the website also consumes compute() output.
+
+Agreed behavior and constraints (user clarification, 2026-11-16)
+- H* is the user-defined smoothed hydropathy threshold; Lmin is the user-defined
+  minimum blob length.
+- An h-blob has at least Lmin residues whose smoothed hydropathy is above H*.
+- A p-blob has at least Lmin residues whose smoothed hydropathy is below H*.
+- An s-blob has fewer than Lmin residues whose smoothed hydropathy is below H*.
+- At exactly H*, the current implementation assigns the residue to the
+  non-hydrophobic side. The user confirmed this boundary behavior.
+- Blob names depend on the protein sequence and chosen parameters. Preserve
+  the current naming behavior during this refactor.
+- Unusual inputs currently raise errors; leave error handling unchanged for now.
+
+Details to document before changing classification
+- Trace what happens when a hydrophobic run is shorter than Lmin and record
+  any difference between the written rules and current behavior.
+- Record concrete naming examples across h/p/s transitions so parameter
+  changes and repeated groups can be tested.
+
+Output interfaces used by other code (what "public contracts" means here)
+- compute() returns a full per-residue DataFrame. The website serializes its
+  rows to JSON and figure.js reads fields such as residue_number,
+  residue_name, residue_smoothed_hydropathy, and
+  assign_residue_track_bar_height.
+- figure.js also reads color_for_blobtype_track, color_for_daspappu_track,
+  color_for_NCPR_track, color_for_dsnp_enrichment_track,
+  color_for_uversky_track, and color_for_disorder_predictor_track.
+- clean_df() supplies named CSV columns such as Blob_Name, Blob_Type, and
+  Blob_NCPR. The CLI and website download path use this representation.
+- These names and values are dependencies for callers. Map the full field
+  usage before renaming or removing any of them.
+- The user does not have a complete list of these dependencies. We will
+  inventory them from the CLI, website Python routes, and first-party browser
+  code, then review proposed output changes against that inventory.
+
+Phased plan
+1. Document the call graph and each stage's required/input columns, produced
+   columns, mutations, and external lookup dependencies. Agree on the workflow.
+2. Capture current behavior with focused characterization tests: short and
+   long runs; transitions and sequence edges; exact cutoff/minimum boundaries;
+   blob names; alternate scales; disorder; color options; public CSV columns.
+   Use the existing reference CSV as one regression fixture.
+3. Extract the core residue classification and blob naming into small functions
+   with explicit inputs and outputs. Keep compute() as the stable entry point.
+4. Move enrichment lookups and presentation color calculations out of the core
+   classification module; load/configure lookup resources in a clear place.
+5. Make intermediate DataFrame contracts explicit and reduce in-place mutation
+   where it improves clarity. Keep clean_df() as the stable CSV adapter.
+6. Compare output and test results after each small change. Profile realistic
+   sequences, then optimize any measured bottleneck without changing results.
+7. After backend behavior and interfaces are stable, inventory website callers
+   and plan that folder's cleanup separately.
+
+Baseline recorded 2026-11-16: the seven backend tests pass. Running pytest
+for the whole repository stops during website test collection because the
+website tests cannot import the `pages` module in the current invocation.
+
+Completion criteria: agreed workflow; focused tests protecting intended
+behavior; clearer stage boundaries; unchanged documented public outputs; and
+backend tests passing after each refactoring step.
